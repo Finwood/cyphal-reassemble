@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 
 _START_NS = 1_700_000_000_000_000_000
-_WRAP = Path(__file__).resolve().parents[1] / "build" / "mfc-wrap"
+_WRAP = Path(__file__).resolve().parents[2] / "build" / "mfc-wrap"
 
 
 class _Buf:

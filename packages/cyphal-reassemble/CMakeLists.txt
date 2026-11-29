@@ -8,20 +8,20 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Arrow REQUIRED)
 
 # Vendored libcanard (C)
-add_library(canard STATIC third_party/libcanard/libcanard/canard.c)
+add_library(canard STATIC cpp/libcanard/libcanard/canard.c)
 target_include_directories(canard PUBLIC
-    third_party/libcanard/libcanard
-    third_party/libcanard/lib/cavl2)
+    cpp/libcanard/libcanard
+    cpp/libcanard/lib/cavl2)
 
 # Core library
 add_library(reassemble_core STATIC
-    src/can_id.c
-    src/reassembler.cpp
-    src/arrow_io.cpp)
-target_include_directories(reassemble_core PUBLIC src)
+    cpp/src/can_id.c
+    cpp/src/reassembler.cpp
+    cpp/src/arrow_io.cpp)
+target_include_directories(reassemble_core PUBLIC cpp/src)
 target_link_libraries(reassemble_core PUBLIC canard Arrow::arrow_shared)
 
-add_executable(cyphal-reassemble src/main.cpp src/usage.cpp)
+add_executable(cyphal-reassemble cpp/src/main.cpp cpp/src/usage.cpp)
 target_link_libraries(cyphal-reassemble PRIVATE reassemble_core)
 
 # Tests

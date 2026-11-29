@@ -18,11 +18,10 @@ canedge-cyphal = "canedge_cyphal.cli:main"
 cyphal-reassemble = { workspace = true }
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/canedge_cyphal"]
+sources = ["py"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
-testpaths = ["tests"]
+testpaths = ["tests/py"]
 
 [build-system]
 requires = ["hatchling"]

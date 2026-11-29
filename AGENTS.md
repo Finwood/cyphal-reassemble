@@ -74,9 +74,9 @@ different tree layouts).
 
 - Work on a dedicated branch/worktree via `wt` (skip for cloud agents); do not
   commit unrelated dirty state from another feature branch.
-- Keep changes scoped; match existing style (`packages/cyphal-reassemble`: C++
-  under `src/`, Python under `py/`, tests under `tests/`;
-  `packages/canedge-cyphal`: Python under `src/`, tests under `tests/`).
+- Keep changes scoped; match existing style (both packages: Python under `py/`,
+  first-party C/C++ under `cpp/src/`, vendored C/C++ under `cpp/<name>/`,
+  tests under `tests/{py,cpp,data}/`).
 - Prefer Conventional Commits (`feat:`, `fix:`, `test:`, `docs:`, `chore:`).
 - Do not amend pushed commits or force-push shared branches unless explicitly
   asked.

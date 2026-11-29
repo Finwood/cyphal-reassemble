@@ -8,13 +8,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Arrow REQUIRED)
 
 add_library(canedge_mf4_core STATIC
-    cpp/crc32.cpp
-    cpp/mfc.cpp
-    cpp/decode.cpp
-    cpp/arrow_out.cpp
-    cpp/third_party/heatshrink/heatshrink_decoder.c
+    cpp/src/crc32.cpp
+    cpp/src/mfc.cpp
+    cpp/src/decode.cpp
+    cpp/src/arrow_out.cpp
+    cpp/heatshrink/heatshrink_decoder.c
 )
-target_include_directories(canedge_mf4_core PUBLIC cpp cpp/third_party/heatshrink)
+target_include_directories(canedge_mf4_core PUBLIC cpp/src cpp/heatshrink)
 target_link_libraries(canedge_mf4_core PUBLIC Arrow::arrow_shared)
 
 include(FetchContent)
@@ -32,17 +32,17 @@ add_executable(canedge_mf4_tests
     tests/cpp/test_mfc.cpp
     tests/cpp/test_decode.cpp
     tests/cpp/test_arrow.cpp
-    cpp/third_party/heatshrink/heatshrink_encoder.c
+    cpp/heatshrink/heatshrink_encoder.c
 )
 target_link_libraries(canedge_mf4_tests PRIVATE canedge_mf4_core GTest::gtest_main)
 include(GoogleTest)
 gtest_discover_tests(canedge_mf4_tests)
 
 add_executable(mfc-wrap
-    cpp/mfc_wrap.cpp
-    cpp/third_party/heatshrink/heatshrink_encoder.c
+    cpp/src/mfc_wrap.cpp
+    cpp/heatshrink/heatshrink_encoder.c
 )
 target_link_libraries(mfc-wrap PRIVATE canedge_mf4_core)
 
-add_executable(canedge-mf4 cpp/main.cpp)
+add_executable(canedge-mf4 cpp/src/main.cpp)
 target_link_libraries(canedge-mf4 PRIVATE canedge_mf4_core)

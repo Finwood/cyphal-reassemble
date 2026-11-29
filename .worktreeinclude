@@ -1,2 +1,4 @@
 # Gitignored paths to seed into new worktrees (see wt step copy-ignored).
+packages/canedge-cyphal/build/
+packages/cyphal-reassemble/build/
 packages/cyphal-reassemble/py/cyphal_reassemble/_bin/

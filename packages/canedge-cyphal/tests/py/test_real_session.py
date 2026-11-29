@@ -13,12 +13,12 @@ from canedge_cyphal.reassemble import (
     publish_session,
 )
 
-FIXTURE = Path(__file__).parent / "data"
+FIXTURE = Path(__file__).resolve().parents[1] / "data"
 LOGGER = "06DE1FE8"
 SESSION = 50_000_202
 SPLIT = "00000001-6A4243EA"
 _TRANSFER_COLUMNS = list(OUTPUT_SCHEMA.names)
-_CANEDGE_MF4 = Path(__file__).resolve().parents[1] / "build" / "canedge-mf4"
+_CANEDGE_MF4 = Path(__file__).resolve().parents[2] / "build" / "canedge-mf4"
 
 pytestmark = pytest.mark.skipif(
     not _CANEDGE_MF4.is_file() or not os.access(_CANEDGE_MF4, os.X_OK),

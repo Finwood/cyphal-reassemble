@@ -13,7 +13,7 @@ from canedge_cyphal.mf4 import (
     resolve_canedge_mf4,
 )
 
-_BUILD = Path(__file__).resolve().parents[1] / "build"
+_BUILD = Path(__file__).resolve().parents[2] / "build"
 pytestmark = pytest.mark.skipif(
     not (_BUILD / "canedge-mf4").is_file() or not (_BUILD / "mfc-wrap").is_file(),
     reason="canedge-mf4 and mfc-wrap are not built",

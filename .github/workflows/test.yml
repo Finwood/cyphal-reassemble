@@ -29,8 +29,8 @@ jobs:
           path: |
             packages/cyphal-reassemble/build
             packages/canedge-cyphal/build
-          key: ${{ runner.os }}-cmake-${{ github.sha }}
-          restore-keys: ${{ runner.os }}-cmake-
+          key: ${{ runner.os }}-cmake-v2-${{ github.sha }}
+          restore-keys: ${{ runner.os }}-cmake-v2-
 
       - name: Build
         working-directory: packages/cyphal-reassemble
@@ -102,7 +102,7 @@ jobs:
         run: uv run --package cyphal-reassemble pytest packages/cyphal-reassemble/tests/py -v
 
       - name: Test canedge-cyphal
-        run: uv run --package canedge-cyphal pytest packages/canedge-cyphal/tests -v
+        run: uv run --package canedge-cyphal pytest packages/canedge-cyphal/tests/py -v
 
   lint:
     name: Lint
