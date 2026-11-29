@@ -2,8 +2,9 @@
 repo = "https://github.com/astral-sh/ruff-pre-commit"
 rev = "v0.17.5"
 hooks = [
-  { id = "ruff" },
-  { id = "ruff-format" },
+  # .agents/skills is vendored Superpowers content pinned in skills-lock.json.
+  { id = "ruff", exclude = "\\.agents/" },
+  { id = "ruff-format", exclude = "\\.agents/" },
 ]
 
 [[repos]]
