@@ -60,15 +60,15 @@ Default path template (sibling of the primary repo):
 
 Hooks in `.config/wt.toml` set up each new worktree: init submodules, copy
 gitignored paths selected by `.worktreeinclude` from the primary checkout
-(`wt step copy-ignored --require-include` — currently
-`packages/cyphal-reassemble/py/cyphal_reassemble/_bin/`), then
+(`wt step copy-ignored --require-include` — leaf binaries under each
+package `build/` plus `packages/cyphal-reassemble/py/cyphal_reassemble/_bin/`,
+not full CMake trees; those embed absolute paths and break after copy), then
 `uv sync --all-packages`. Worktrunk reads `.worktreeinclude` from the
 **source** (primary) worktree, so the primary checkout must have that file
 (e.g. after this lands on the branch primary uses). Do not invent seeded
-files by hand or commit the binary / `.venv`. Build with
-`make -C packages/cyphal-reassemble` in the worktree when the copied `_bin`
-is missing or stale (including when primary and the new worktree have
-different tree layouts).
+files by hand or commit the binary / `.venv`. Run `make -C packages/…` in
+the worktree when a seeded binary is missing or stale, or before the first
+C++ rebuild (configure is cold; object files are not copied).
 
 ## Agent practices
 

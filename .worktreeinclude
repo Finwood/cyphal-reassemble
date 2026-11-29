@@ -1,4 +1,6 @@
 # Gitignored paths to seed into new worktrees (see wt step copy-ignored).
-packages/canedge-cyphal/build/
-packages/cyphal-reassemble/build/
+# Leaf binaries only — full CMake build/ trees embed absolute paths and break
+# after copy. First `make` in a worktree reconfigures from scratch.
+packages/canedge-cyphal/build/canedge-mf4
+packages/cyphal-reassemble/build/cyphal-reassemble
 packages/cyphal-reassemble/py/cyphal_reassemble/_bin/
