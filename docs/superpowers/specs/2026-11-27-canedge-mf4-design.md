@@ -80,7 +80,7 @@ Channel groups are selected by the frame channel's name:
 
 A VLSD group is payload storage. The variable-length channel's `cn_data` link is that channel group.
 
-Bit fields are little-endian. Bit offset 0 is the least significant bit of the addressed byte. A virtual channel (`cn_type` 6) has a linear conversion, `physical = cc_val[0] + cc_val[1] * raw`. The slope `cc_val[1]` must be 0, and the value is the constant `cc_val[0]`. Any other slope fails the file. On the session fixture, `BusChannel`, `IDE`, `Dir`, and `EDL` are such constants. A missing `EDL`, `BRS`, or `ESI` is false. `IDE`, `EDL`, `BRS`, `ESI`, and `Dir` must each be 0 or 1. Any other value fails the file.
+Bit fields are little-endian. Bit offset 0 is the least significant bit of the addressed byte. A virtual channel (`cn_type` 6) has a linear conversion, `physical = cc_val[0] + cc_val[1] * raw`. The slope `cc_val[1]` must be 0, and the value is the constant `cc_val[0]`. Any other slope fails the file. On the session fixture, `BusChannel`, `IDE`, `Dir`, and `EDL` are such constants. `BusChannel` may also be a fixed-length unsigned bit field (`cn_type` 0), matching how flags already allow both forms. A missing `EDL`, `BRS`, or `ESI` is false. `IDE`, `EDL`, `BRS`, `ESI`, and `Dir` must each be 0 or 1. Any other value fails the file.
 
 `channel` is `CAN` plus the decimal `BusChannel` with no padding (`9` becomes `CAN9`). `id` is the ID bit field. `dlc` is the DLC bit field. `tx` is true when `Dir` is 1. Data frames set `rtr` and `err` false.
 
