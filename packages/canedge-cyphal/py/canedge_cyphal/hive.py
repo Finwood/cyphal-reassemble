@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+
+from canedge_cyphal.log import get_logger, hive_label, session_label
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,5 +87,40 @@ def session_is_due(frames_dir: Path, transfer_dir: Path, *, force: bool) -> bool
 def cleanup_partial_transfers(transfer_dir: Path) -> None:
     if not transfer_dir.is_dir():
         return
+    log = logging.getLogger(__name__)
+    label = hive_label(transfer_dir)
     for path in transfer_dir.glob(".*.parquet.tmp"):
+        log.debug("reassemble %s removed %s", label, path.name)
         path.unlink(missing_ok=True)
+
+
+def collect_due_sessions(
+    sessions: list[SessionRef],
+    transfers_dir: Path,
+    *,
+    force: bool,
+) -> list[tuple[SessionRef, Due]]:
+    log = get_logger(__name__)
+    due: list[tuple[SessionRef, Due]] = []
+    for ref in sessions:
+        dest = transfer_dir(transfers_dir, ref)
+        cleanup_partial_transfers(dest)
+        decision = session_due(ref.frames_path, dest, force=force)
+        label = session_label(ref.logger, ref.session)
+        if decision.reason is DueReason.MARKER:
+            log.trace(
+                "reassemble skip %s: reassemble.error is newer than the frame parquets",
+                label,
+            )
+        elif decision.reason is DueReason.CURRENT:
+            name = (
+                decision.transfer.name if decision.transfer is not None else "transfer"
+            )
+            log.trace("reassemble skip %s: %s is already newer", label, name)
+        if decision.reason in {
+            DueReason.FIRST,
+            DueReason.FRAMES_NEWER,
+            DueReason.FORCED,
+        }:
+            due.append((ref, decision))
+    return due

@@ -1,3 +1,4 @@
+import logging
 import os
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -6,6 +7,7 @@ from threading import Event, Thread
 import pyarrow as pa
 import pytest
 from canedge_cyphal.hive import cleanup_partial_transfers
+from canedge_cyphal.log import NOTICE, TRACE
 from canedge_cyphal.reassemble import (
     OUTPUT_SCHEMA,
     compile_channel_map,
@@ -289,3 +291,175 @@ def test_cleanup_partial_transfers_removes_dot_tmp_without_marker(tmp_path: Path
     cleanup_partial_transfers(tmp_path)
     assert not dead.exists()
     assert not (tmp_path / "reassemble.error").exists()
+
+
+def test_publish_session_logs_channels_and_files(tmp_path: Path, monkeypatch, caplog):
+    frames_dir = tmp_path / "frames" / "logger=AABBCCDD" / "session=00000002"
+    transfer_dir = tmp_path / "transfers" / "logger=AABBCCDD" / "session=00000002"
+    frames_dir.mkdir(parents=True)
+    (frames_dir / "00000001-66019E14.parquet").write_bytes(b"x")
+    _stub_publish(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger="canedge_cyphal")
+    rows = publish_session(
+        frames_dir,
+        transfer_dir,
+        compiled=compile_channel_map(None),
+        batch_size=1024,
+        db_dir=tmp_path / "db",
+        memory_limit="256MB",
+    )
+    assert rows == 1
+    info = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.INFO]
+    assert any(line.startswith("AABBCCDD/00000002 CAN1 1 (") for line in info)
+    debug = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.DEBUG]
+    assert "reassemble AABBCCDD/00000002 read 00000001-66019E14.parquet" in debug
+    assert "reassemble AABBCCDD/00000002 duckdb memory_limit=256MB" in debug
+    assert any(line.startswith("reassemble AABBCCDD/00000002 wrote ") for line in debug)
+
+
+def test_publish_session_logs_one_error_for_the_transfer_file(
+    tmp_path: Path, monkeypatch, caplog
+):
+    frames_dir = tmp_path / "frames" / "logger=AABBCCDD" / "session=00000002"
+    transfer_dir = tmp_path / "transfers" / "logger=AABBCCDD" / "session=00000002"
+    frames_dir.mkdir(parents=True)
+    (frames_dir / "a.parquet").write_bytes(b"x")
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("cyphal-reassemble exited 1")
+
+    _stub_publish(monkeypatch, reassemble=boom)
+    caplog.set_level(logging.DEBUG, logger="canedge_cyphal")
+    with pytest.raises(RuntimeError):
+        publish_session(
+            frames_dir,
+            transfer_dir,
+            compiled=compile_channel_map(None),
+            batch_size=1024,
+            db_dir=tmp_path / "db",
+            memory_limit="256MB",
+        )
+    errors = [rec for rec in caplog.records if rec.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert errors[0].exc_info is not None
+    assert "reassemble AABBCCDD/00000002" in errors[0].getMessage()
+    assert "failed: cyphal-reassemble exited 1" in errors[0].getMessage()
+    assert any(
+        rec.levelno == logging.INFO and rec.getMessage() == "AABBCCDD/00000002 failed"
+        for rec in caplog.records
+    )
+    assert any(
+        rec.levelno == logging.WARNING
+        and "stage=reassemble" in rec.getMessage()
+        and "reassemble.error" in rec.getMessage()
+        for rec in caplog.records
+    )
+
+
+def test_reassemble_sessions_logs_again_force_and_a_blocked_session(
+    tmp_path: Path, monkeypatch, caplog
+):
+    from canedge_cyphal.hive import SessionRef
+    from canedge_cyphal.reassemble import reassemble_sessions
+
+    def hive(logger: str, session: str) -> tuple[Path, Path]:
+        frames = tmp_path / "frames" / f"logger={logger}" / f"session={session}"
+        transfers = tmp_path / "transfers" / f"logger={logger}" / f"session={session}"
+        frames.mkdir(parents=True)
+        transfers.mkdir(parents=True)
+        return frames, transfers
+
+    again_frames, again_transfers = hive("AAAA", "00000001")
+    frame = again_frames / "00000003-66019E16.parquet"
+    frame.write_bytes(b"x")
+    os.utime(frame, (30, 30))
+    old = again_transfers / "A1B2C3D4.parquet"
+    old.write_bytes(b"old")
+    os.utime(old, (10, 10))
+
+    force_frames, _force_transfers = hive("BBBB", "00000002")
+    (force_frames / "00000001-66019E14.parquet").write_bytes(b"x")
+
+    blocked_frames, blocked_transfers = hive("CCCC", "00000003")
+    blocked_frame = blocked_frames / "00000001-66019E14.parquet"
+    blocked_frame.write_bytes(b"x")
+    os.utime(blocked_frame, (10, 10))
+    marker = blocked_transfers / "reassemble.error"
+    marker.write_text("stuck\n")
+    os.utime(marker, (20, 20))
+
+    _stub_publish(monkeypatch)
+    caplog.set_level(TRACE, logger="canedge_cyphal")
+    sessions = [
+        SessionRef("AAAA", 1, again_frames),
+        SessionRef("BBBB", 2, force_frames),
+        SessionRef("CCCC", 3, blocked_frames),
+    ]
+    code = reassemble_sessions(
+        sessions,
+        tmp_path / "transfers",
+        compiled=compile_channel_map(None),
+        batch_size=1024,
+        db_dir=tmp_path / "db",
+        memory_limit="256MB",
+        force=False,
+    )
+    assert code == 0
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert "reassembling 2 sessions..." in messages
+    assert (
+        "reassemble AAAA/00000001 again: frame 00000003-66019E16.parquet "
+        "is newer than A1B2C3D4.parquet"
+    ) in messages
+    assert sum("again:" in line for line in messages) == 1
+    assert any(
+        line.startswith("2 sessions (") and "reassembled in " in line
+        for line in messages
+    )
+    info = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.INFO]
+    assert not any(line.startswith("CCCC/") for line in info)
+    assert any(
+        rec.levelno == TRACE
+        and rec.getMessage()
+        == "reassemble skip CCCC/00000003: reassemble.error is newer than the frame parquets"
+        for rec in caplog.records
+    )
+    assert any(
+        rec.levelno == NOTICE and rec.getMessage().startswith("reassembling ")
+        for rec in caplog.records
+    )
+
+    caplog.clear()
+    code = reassemble_sessions(
+        [SessionRef("BBBB", 2, force_frames)],
+        tmp_path / "transfers",
+        compiled=compile_channel_map(None),
+        batch_size=1024,
+        db_dir=tmp_path / "db",
+        memory_limit="256MB",
+        force=True,
+    )
+    assert code == 0
+    debug = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.DEBUG]
+    assert "reassemble BBBB/00000002 because --force" in debug
+    assert not any("again:" in rec.getMessage() for rec in caplog.records)
+
+
+def test_reassemble_sessions_with_nothing_due_logs_one_line(tmp_path: Path, caplog):
+    from canedge_cyphal.reassemble import reassemble_sessions
+
+    caplog.set_level(logging.INFO, logger="canedge_cyphal")
+    code = reassemble_sessions(
+        [],
+        tmp_path / "transfers",
+        compiled=compile_channel_map(None),
+        batch_size=1024,
+        db_dir=tmp_path / "db",
+        memory_limit="256MB",
+        force=False,
+    )
+    assert code == 0
+    messages = [record.getMessage() for record in caplog.records]
+    assert "no sessions to reassemble" in messages
+    assert not any(line.startswith("reassembling ") for line in messages)
+    assert not any("reassembled in " in line for line in messages)

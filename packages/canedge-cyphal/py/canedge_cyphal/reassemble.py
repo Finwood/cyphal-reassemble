@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import logging
 import os
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,8 +21,12 @@ from cyphal_reassemble.reassemble import (
     reassemble_batches as library_reassemble_batches,
 )
 
-from canedge_cyphal.hive import cleanup_partial_transfers
-from canedge_cyphal.log import hive_label
+from canedge_cyphal.hive import (
+    SessionRef,
+    cleanup_partial_transfers,
+    transfer_dir,
+)
+from canedge_cyphal.log import format_mib, hive_label
 from canedge_cyphal.markers import write_error_marker
 
 OUTPUT_SCHEMA = pa.schema([pa.field("channel", pa.utf8()), *list(TRANSFER_SCHEMA)])
@@ -115,6 +121,7 @@ def reassemble_frame_batches(
     reassemble_batches: Callable[
         ..., Iterator[pa.RecordBatch]
     ] = library_reassemble_batches,
+    session: str = "",
 ) -> Iterator[pa.RecordBatch]:
     """Yield transfer batches while the frame scan is still running.
 
@@ -127,6 +134,7 @@ def reassemble_frame_batches(
     out: Queue[tuple[object, object]] = Queue(maxsize=4)
     errors: list[BaseException] = []
     stop = Event()
+    logged_channels: set[str] = set()
 
     def consume(bus: str) -> None:
         def frames() -> Iterator[pa.RecordBatch]:
@@ -172,7 +180,17 @@ def reassemble_frame_batches(
                 for channel in channels:
                     if stop.is_set() or errors:
                         break
-                    bus, rti = assign_channel(compiled, str(channel))
+                    channel_name = str(channel)
+                    bus, rti = assign_channel(compiled, channel_name)
+                    if channel_name not in logged_channels:
+                        logged_channels.add(channel_name)
+                        logging.getLogger(__name__).debug(
+                            "reassemble %s channel %s -> bus %s rti %s",
+                            session,
+                            channel_name,
+                            bus,
+                            "none" if rti is None else rti,
+                        )
                     mask = pc.equal(batch.column("channel"), channel)  # ty: ignore[missing-attribute]
                     subset = batch.filter(mask).select(["timestamp", "id", "data"])
                     open_bus(bus)
@@ -269,13 +287,19 @@ def publish_session(
     transfer_dir.mkdir(parents=True, exist_ok=True)
     cleanup_partial_transfers(transfer_dir)
     frame_files = [path for path in frames_dir.glob("*.parquet") if path.is_file()]
+    label = hive_label(frames_dir)
+    log = logging.getLogger(__name__)
+    for path in frame_files:
+        log.debug("reassemble %s read %s", label, path.name)
     anchor = max(path.stat().st_mtime for path in frame_files)
     stem = _transfer_stem()
     tmp = transfer_dir / f".{stem}.parquet.tmp"
     final = transfer_dir / f"{stem}.parquet"
     rows = 0
     writer: pq.ParquetWriter | None = None
+    counts: Counter[str] = Counter()
     try:
+        log.debug("reassemble %s duckdb memory_limit=%s", label, memory_limit)
         batches = reassemble_frame_batches(
             iter_session_frames(
                 frames_dir,
@@ -284,8 +308,12 @@ def publish_session(
                 memory_limit=memory_limit,
             ),
             compiled=compiled,
+            session=label,
         )
         for batch in batches:
+            for value in batch.column("channel").to_pylist():
+                if value is not None:
+                    counts[str(value)] += 1
             if writer is None:
                 writer = pq.ParquetWriter(str(tmp), OUTPUT_SCHEMA, compression="snappy")
             writer.write_batch(batch)
@@ -301,21 +329,113 @@ def publish_session(
             writer.close()
             writer = None
         for old in transfer_dir.glob("*.parquet"):
+            log.debug("reassemble %s removed %s", label, old.name)
             old.unlink()
         os.replace(tmp, final)
         os.utime(final, (anchor, anchor))
-        (transfer_dir / "reassemble.error").unlink(missing_ok=True)
+        size = final.stat().st_size
+        if counts:
+            channel_text = ", ".join(
+                f"{name} {counts[name]}" for name in sorted(counts)
+            )
+            detail = f"{channel_text} ({format_mib(size)})"
+        else:
+            detail = f"({format_mib(size)})"
+        log.info("%s %s", label, detail)
+        log.debug("reassemble %s wrote %s %s", label, final.name, detail)
+        marker = transfer_dir / "reassemble.error"
+        if marker.exists():
+            log.debug("reassemble %s removed reassemble.error", label)
+        marker.unlink(missing_ok=True)
         return rows
     except Exception as exc:
         if writer is not None:
             writer.close()
         tmp.unlink(missing_ok=True)
+        log.error(
+            "reassemble %s %s -> %s failed: %s",
+            label,
+            frames_dir,
+            tmp,
+            exc,
+            exc_info=exc,
+        )
         write_error_marker(
             transfer_dir / "reassemble.error",
             stage="reassemble",
             subject=transfer_dir,
             error=exc,
             stderr=str(getattr(exc, "stderr", "")),
-            session=hive_label(frames_dir),
+            session=label,
         )
+        log.info("%s failed", label)
         raise
+
+
+def reassemble_sessions(
+    sessions: list[SessionRef],
+    transfers_dir: Path,
+    *,
+    compiled: CompiledMap,
+    batch_size: int,
+    db_dir: Path,
+    memory_limit: str,
+    force: bool,
+) -> int:
+    from canedge_cyphal.hive import DueReason, collect_due_sessions
+    from canedge_cyphal.log import (
+        count_noun,
+        format_duration,
+        get_logger,
+        session_label,
+    )
+
+    log = get_logger(__name__)
+    due = collect_due_sessions(sessions, transfers_dir, force=force)
+    if due:
+        log.notice("reassembling %s...", count_noun(len(due), "session"))
+    else:
+        log.notice("no sessions to reassemble")
+    started = time.perf_counter()
+    db_dir.mkdir(parents=True, exist_ok=True)
+    failures = 0
+    successes = 0
+    total = 0
+    for ref, decision in due:
+        label = session_label(ref.logger, ref.session)
+        if decision.reason is DueReason.FRAMES_NEWER:
+            log.info(
+                "reassemble %s again: frame %s is newer than %s",
+                label,
+                decision.frame.name if decision.frame is not None else "frame",
+                decision.transfer.name if decision.transfer is not None else "transfer",
+            )
+        elif decision.reason is DueReason.FORCED:
+            log.debug("reassemble %s because --force", label)
+        dest = transfer_dir(transfers_dir, ref)
+        try:
+            publish_session(
+                ref.frames_path,
+                dest,
+                compiled=compiled,
+                batch_size=batch_size,
+                db_dir=db_dir,
+                memory_limit=memory_limit,
+            )
+        except Exception:  # noqa: BLE001
+            failures += 1
+            continue
+        successes += 1
+        written = [path for path in dest.glob("*.parquet") if path.is_file()]
+        total += sum(path.stat().st_size for path in written)
+    if not due:
+        return 0
+    elapsed = time.perf_counter() - started
+    end = (
+        f"{count_noun(successes, 'session')} ({format_mib(total)}) "
+        f"reassembled in {format_duration(elapsed)}"
+    )
+    if failures:
+        end += f", {failures} failed"
+    log.notice(end)
+    return 1 if failures else 0
