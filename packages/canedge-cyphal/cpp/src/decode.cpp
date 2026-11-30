@@ -366,10 +366,52 @@ struct FlagPlan {
     BitField bits;
 };
 
+struct BusPlan {
+    bool constant = false;
+    int64_t value = 0;
+    BitField bits;
+};
+
+const char* bind_bus(const uint8_t* data, size_t size, const std::vector<size_t>& blocks, const Channel* channel,
+                     BusPlan& out) {
+    if (channel == nullptr) return "MF4 data frame is missing a channel.";
+    if (channel->type == 6) {
+        const char* error = nullptr;
+        int64_t value = 0;
+        if (!virtual_int(data, size, blocks, *channel, 0, 2147483647, value, &error)) return error;
+        out.constant = true;
+        out.value = value;
+        out.bits = {};
+        return nullptr;
+    }
+    if (channel->type != 0) return "MF4 channel type is unsupported.";
+    out.constant = false;
+    out.value = 0;
+    out.bits.byte_offset = channel->byte_offset;
+    out.bits.bit_offset = channel->bit_offset;
+    out.bits.bit_count = channel->bit_count;
+    return nullptr;
+}
+
+const char* apply_bus(const BusPlan& bus, const uint8_t* rec, size_t rec_len, std::string& channel) {
+    int64_t value = bus.value;
+    if (!bus.constant) {
+        const char* error = nullptr;
+        uint64_t bits = 0;
+        if (!read_bits(rec, rec_len, bus.bits.byte_offset, bus.bits.bit_offset, bus.bits.bit_count, bits, &error)) {
+            return error;
+        }
+        if (bits > 2147483647ull) return "MF4 virtual channel value is out of range.";
+        value = static_cast<int64_t>(bits);
+    }
+    channel = "CAN" + std::to_string(value);
+    return nullptr;
+}
+
 // Channel layout and virtual constants are the same for every row of a group.
 // Resolving them once removes per-row name walks and "CAN" + std::to_string.
 struct DataPlan {
-    std::string channel;
+    BusPlan bus;
     BitField timestamp;
     bool nanoseconds = false;
     int64_t base_us = 0;
@@ -466,9 +508,7 @@ const char* build_data_plan(const uint8_t* data, size_t size, const std::vector<
         return "MF4 time scale is not 1e-6 or 1e-9.";
     }
 
-    int64_t bus = 0;
-    if (!virtual_int(data, size, blocks, *fields.bus, 0, 2147483647, bus, &error)) return error;
-    plan.channel = "CAN" + std::to_string(bus);
+    if (const char* bus_error = bind_bus(data, size, blocks, fields.bus, plan.bus)) return bus_error;
 
     if (const char* flag_error = bind_flag(data, size, blocks, fields.ide, true, plan.ide)) return flag_error;
     if (const char* flag_error = bind_flag(data, size, blocks, fields.dir, true, plan.tx)) return flag_error;
@@ -533,7 +573,7 @@ const char* decode_prepared_frame(const DataPlan& plan, const std::vector<std::v
         frame.timestamp_us = static_cast<int64_t>(micros);
     }
 
-    frame.channel = plan.channel;
+    if (const char* bus_error = apply_bus(plan.bus, rec, rec_len, frame.channel)) return bus_error;
     frame.rtr = false;
     frame.err = false;
     if (const char* flag_error = apply_flag(plan.ide, rec, rec_len, frame.ide)) return flag_error;
@@ -611,9 +651,9 @@ const char* decode_error_frame(const uint8_t* data, size_t size, const std::vect
         read_timestamp(data, size, blocks, *timestamp, rec, group.data_bytes, start_time, frame.timestamp_us);
     if (error != nullptr) return error;
 
-    int64_t bus_value = 0;
-    if (!virtual_int(data, size, blocks, *bus, 0, 2147483647, bus_value, &error)) return error;
-    frame.channel = "CAN" + std::to_string(bus_value);
+    BusPlan bus_plan;
+    if (const char* bus_error = bind_bus(data, size, blocks, bus, bus_plan)) return bus_error;
+    if (const char* bus_error = apply_bus(bus_plan, rec, group.data_bytes, frame.channel)) return bus_error;
 
     if (error_type->type != 0) return "MF4 channel type is unsupported.";
     uint64_t kind = 0;
