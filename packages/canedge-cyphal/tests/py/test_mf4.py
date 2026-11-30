@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 import os
+import re
 from pathlib import Path
 
 import pyarrow as pa
 import pytest
 from canedge_cyphal import mf4 as mf4_mod
+from canedge_cyphal.log import NOTICE, TRACE
 from canedge_cyphal.mf4 import (
     FRAME_SCHEMA,
     CANedgeFile,
@@ -152,8 +155,11 @@ def test_failed_newest_upload_keeps_older_parquet(tmp_path: Path):
     assert older_parquet.exists()
 
 
-def test_convert_tree_with_workers_returns_zero_on_empty_tree(tmp_path: Path):
+def test_convert_tree_with_workers_returns_zero_on_empty_tree(tmp_path: Path, caplog):
+    caplog.set_level(logging.INFO, logger="canedge_cyphal")
     assert convert_tree(tmp_path / "mf4", tmp_path / "frames", workers=1) == 0
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages == ["no files to convert"]
 
 
 def test_convert_tree_uses_a_thread_pool(
@@ -181,3 +187,116 @@ def test_convert_tree_uses_a_thread_pool(
     monkeypatch.setattr(mf4_mod, "ThreadPoolExecutor", Recorder)
     assert convert_tree(tmp_path / "mf4", tmp_path / "frames", workers=3) == 0
     assert calls == [3]
+
+
+def _messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [record.getMessage() for record in caplog.records]
+
+
+def test_convert_one_logs_the_read_and_the_write(tmp_path: Path, caplog):
+    source = tmp_path / "mf4" / "ABCD" / "00000007" / "00000001-00000020.MF4"
+    _touch(source, 10)
+    chosen = CANedgeFile.from_path(source)
+    dest = (
+        tmp_path
+        / "frames"
+        / "logger=ABCD"
+        / "session=00000007"
+        / f"{source.stem}.parquet"
+    )
+    caplog.set_level(logging.DEBUG, logger="canedge_cyphal")
+    assert (
+        convert_one(chosen, dest, tmp_path / "mf4", read_mf4=lambda _path: _table())
+        == 0
+    )
+    text = "\n".join(_messages(caplog))
+    assert "convert ABCD/00000007 read 00000001-00000020.MF4 (1 rows)" in text
+    assert re.search(
+        r"convert ABCD/00000007 wrote 00000001-00000020.parquet \(\d+\.\d MiB\)",
+        text,
+    )
+
+
+def test_convert_one_logs_the_error_then_the_marker(tmp_path: Path, caplog):
+    source = tmp_path / "mf4" / "ABCD" / "00000007" / "00000001-00000020.MF4"
+    _touch(source, 10)
+    chosen = CANedgeFile.from_path(source)
+    dest = (
+        tmp_path
+        / "frames"
+        / "logger=ABCD"
+        / "session=00000007"
+        / f"{source.stem}.parquet"
+    )
+
+    def boom(_path: Path) -> pa.Table:
+        raise RuntimeError("CRC mismatch")
+
+    caplog.set_level(logging.DEBUG, logger="canedge_cyphal")
+    assert convert_one(chosen, dest, tmp_path / "mf4", read_mf4=boom) == 1
+    errors = [rec for rec in caplog.records if rec.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert errors[0].exc_info is not None
+    assert errors[0].getMessage() == (
+        f"convert ABCD/00000007 {source.name} -> {dest} failed: CRC mismatch"
+    )
+    assert any(
+        rec.levelno == logging.WARNING
+        and rec.getMessage().startswith("wrote error marker ABCD/00000007 stage=mf4 ")
+        for rec in caplog.records
+    )
+    assert "CRC mismatch" not in "\n".join(
+        rec.getMessage() for rec in caplog.records if rec.levelno == logging.INFO
+    )
+
+
+def test_convert_tree_logs_two_sessions_and_skips(tmp_path: Path, caplog, monkeypatch):
+    mf4 = tmp_path / "mf4"
+    due_a = mf4 / "AAAA" / "00000001" / "00000001-00000010.MF4"
+    due_b = mf4 / "BBBB" / "00000002" / "00000001-00000010.MF4"
+    fresh = mf4 / "AAAA" / "00000001" / "00000002-00000010.MF4"
+    blocked = mf4 / "CCCC" / "00000003" / "00000001-00000010.MF4"
+    for path, mtime in ((due_a, 10), (due_b, 10), (fresh, 10), (blocked, 10)):
+        _touch(path, mtime)
+    frames = tmp_path / "frames"
+    _touch(
+        frames / "logger=AAAA" / "session=00000001" / "00000002-00000010.parquet",
+        20,
+    )
+    _touch(blocked.with_name(blocked.name + ".error"), 20)
+    monkeypatch.setattr(mf4_mod, "read_mf4_file", lambda _path: _table())
+    caplog.set_level(TRACE, logger="canedge_cyphal")
+
+    assert convert_tree(mf4, frames, workers=2) == 0
+
+    text = _messages(caplog)
+    assert "converting 2 MF4 files..." in text
+    assert (
+        "convert skip AAAA/00000001 00000002-00000010.MF4: 00000002-00000010.parquet is already newer"
+        in text
+    )
+    assert any(
+        rec.levelno == TRACE and "is already newer" in rec.getMessage()
+        for rec in caplog.records
+    )
+    assert any(
+        rec.levelno == TRACE
+        and rec.getMessage().startswith(
+            "convert skip CCCC/00000003 00000001-00000010.MF4: error marker is newer"
+        )
+        for rec in caplog.records
+    )
+    assert "AAAA/00000001 1 file" in "\n".join(text)
+    assert "BBBB/00000002 1 file" in "\n".join(text)
+    assert any(
+        line.startswith("2 files (") and "converted in " in line for line in text
+    )
+    info = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.INFO]
+    assert sum(line.startswith("AAAA/00000001 ") for line in info) == 1
+    assert sum(line.startswith("BBBB/00000002 ") for line in info) == 1
+    notice = [rec.getMessage() for rec in caplog.records if rec.levelno == NOTICE]
+    assert any(line.startswith("converting ") for line in notice)
+    assert any(
+        line.startswith("2 files (") and "converted in " in line for line in notice
+    )
+    assert not any(line.startswith(("AAAA/", "BBBB/", "CCCC/")) for line in notice)

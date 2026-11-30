@@ -1,24 +1,20 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from canedge_cyphal.hive import (
-    SessionRef,
-    cleanup_partial_transfers,
-    discover_sessions,
-    session_is_due,
-    transfer_dir,
-)
+from canedge_cyphal.hive import SessionRef, discover_sessions
+from canedge_cyphal.log import configure_logging
 from canedge_cyphal.mf4 import convert_tree
 from canedge_cyphal.reassemble import (
     ChannelMapError,
     CompiledMap,
     compile_channel_map,
-    publish_session,
+    reassemble_sessions,
 )
 
 _CONVERT = "Convert"
@@ -91,48 +87,6 @@ def _filter_sessions(
     return sessions
 
 
-def _due_sessions(
-    sessions: list[SessionRef],
-    transfers: Path,
-    *,
-    force: bool,
-) -> list[SessionRef]:
-    due: list[SessionRef] = []
-    for ref in sessions:
-        dest = transfer_dir(transfers, ref)
-        cleanup_partial_transfers(dest)
-        if session_is_due(ref.frames_path, dest, force=force):
-            due.append(ref)
-    return due
-
-
-def _process_sessions(
-    sessions: list[SessionRef],
-    transfers: Path,
-    *,
-    compiled: CompiledMap,
-    batch_size: int,
-    db_dir: Path,
-    memory_limit: str,
-) -> int:
-    db_dir.mkdir(parents=True, exist_ok=True)
-    failures = 0
-    for ref in sessions:
-        try:
-            publish_session(
-                ref.frames_path,
-                transfer_dir(transfers, ref),
-                compiled=compiled,
-                batch_size=batch_size,
-                db_dir=db_dir,
-                memory_limit=memory_limit,
-            )
-        except Exception as exc:  # noqa: BLE001
-            typer.echo(str(exc))
-            failures += 1
-    return failures
-
-
 def _reassemble(
     *,
     frames_dir: Path,
@@ -146,23 +100,37 @@ def _reassemble(
     session_ids: list[int] | None,
 ) -> int:
     sessions = _filter_sessions(discover_sessions(frames_dir), loggers, session_ids)
-    due = _due_sessions(sessions, transfers_dir, force=force)
-    if not due:
-        typer.echo("nothing to do")
-        return 0
-    failures = _process_sessions(
-        due,
+    return reassemble_sessions(
+        sessions,
         transfers_dir,
         compiled=compiled,
         batch_size=batch_size,
         db_dir=db_dir,
         memory_limit=memory_limit,
+        force=force,
     )
-    return 1 if failures else 0
 
 
 @app.callback()
 def cli(
+    verbose: Annotated[
+        int,
+        typer.Option(
+            "--verbose",
+            "-v",
+            count=True,
+            help="Repeat for more detail. One is DEBUG, two is TRACE.",
+        ),
+    ] = 0,
+    quiet: Annotated[
+        int,
+        typer.Option(
+            "--quiet",
+            "-q",
+            count=True,
+            help="Repeat to show less. One is NOTICE, two is WARNING.",
+        ),
+    ] = 0,
     skip_convert: Annotated[
         bool,
         typer.Option(
@@ -285,6 +253,8 @@ def cli(
         ),
     ] = None,
 ) -> None:
+    configure_logging(verbosity=verbose - quiet, stream=sys.stderr)
+
     if skip_convert and skip_reassemble:
         raise typer.BadParameter("refusing to skip both convert and reassemble")
 

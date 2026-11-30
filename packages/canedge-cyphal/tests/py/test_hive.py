@@ -2,8 +2,10 @@ import os
 from pathlib import Path
 
 from canedge_cyphal.hive import (
+    DueReason,
     cleanup_partial_transfers,
     discover_sessions,
+    session_due,
     session_is_due,
     transfer_dir,
 )
@@ -45,6 +47,37 @@ def test_missing_transfer_is_due_until_a_newer_marker_exists(tmp_path: Path):
     assert session_is_due(frames, out, force=False) is True
     _touch(out / "reassemble.error", 20)
     assert session_is_due(frames, out, force=False) is False
+
+
+def test_session_due_names_the_reason_and_the_files(tmp_path: Path):
+    frames = tmp_path / "frames"
+    out = tmp_path / "transfers"
+    frame = frames / "00000003-66019E16.parquet"
+    _touch(frame, 10)
+    first = session_due(frames, out, force=False)
+    assert first.reason is DueReason.FIRST
+    assert first.frame == frame
+    assert first.transfer is None
+
+    transfer = out / "A1B2C3D4.parquet"
+    _touch(transfer, 20)
+    assert session_due(frames, out, force=False).reason is DueReason.CURRENT
+
+    _touch(frame, 30)
+    newer = session_due(frames, out, force=False)
+    assert newer.reason is DueReason.FRAMES_NEWER
+    assert newer.frame == frame
+    assert newer.transfer == transfer
+
+    _touch(out / "reassemble.error", 40)
+    assert session_due(frames, out, force=False).reason is DueReason.MARKER
+    forced = session_due(frames, out, force=True)
+    assert forced.reason is DueReason.FORCED
+    assert forced.frame == frame
+    assert forced.transfer == transfer
+
+    assert session_is_due(frames, out, force=False) is False
+    assert session_is_due(frames, out, force=True) is True
 
 
 def test_cleanup_removes_only_temp_transfer_files(tmp_path: Path):

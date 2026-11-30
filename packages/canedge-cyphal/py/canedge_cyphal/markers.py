@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import platform
 import socket
 from datetime import datetime, timezone
@@ -21,6 +22,7 @@ def write_error_marker(
     subject: Path,
     error: BaseException,
     stderr: str = "",
+    session: str,
 ) -> None:
     """Write a plain-text error marker. A later successful run deletes it."""
     lines = [
@@ -37,3 +39,12 @@ def write_error_marker(
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines))
+    first = str(error).splitlines()[0]
+    logging.getLogger(__name__).warning(
+        "wrote error marker %s stage=%s path=%s for %s: %s",
+        session,
+        stage,
+        path,
+        subject.name,
+        first,
+    )
