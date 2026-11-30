@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
+import time
+from collections import defaultdict
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, NoReturn
@@ -11,7 +14,13 @@ from typing import TYPE_CHECKING, BinaryIO, NoReturn
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from canedge_cyphal.log import session_label
+from canedge_cyphal.log import (
+    count_noun,
+    format_duration,
+    format_mib,
+    get_logger,
+    session_label,
+)
 from canedge_cyphal.markers import write_error_marker
 
 if TYPE_CHECKING:
@@ -180,14 +189,17 @@ def parse_canedge_mf4_file(mf4_file: str | Path | BinaryIO) -> pd.DataFrame:
 
 
 def resolve_canedge_mf4() -> Path:
+    log = logging.getLogger(__name__)
     env = os.environ.get("CANEDGE_MF4_BIN")
     if env is not None:
         path = Path(env)
         if path.is_file() and os.access(path, os.X_OK):
+            log.debug("convert using %s", path)
             return path
     else:
         path = Path(__file__).resolve().parents[2] / "build" / "canedge-mf4"
         if path.is_file() and os.access(path, os.X_OK):
+            log.debug("convert using %s", path)
             return path
     raise FileNotFoundError(
         "canedge-mf4 binary not found; build with: make -C packages/canedge-cyphal"
@@ -229,10 +241,19 @@ def read_mf4_file(path: Path) -> pa.Table:
 
 
 def choose_newest(paths: Iterable[Path]) -> list[CANedgeFile]:
+    log = logging.getLogger(__name__)
     unique: dict[tuple[str, int, int], CANedgeFile] = {}
     for file in map(CANedgeFile.from_path, paths):
         key = file.logger, file.session, file.split
         current = unique.get(key)
+        if current is not None and file.upload > current.upload:
+            label = session_label(file.logger, file.session)
+            log.debug(
+                "convert %s dropped %s for %s",
+                label,
+                current.path.name,
+                file.path.name,
+            )
         if current is None or file.upload > current.upload:
             unique[key] = file
     return sorted(
@@ -245,6 +266,31 @@ def should_convert(source: Path, dest: Path) -> bool:
     if marker.exists() and source.stat().st_mtime <= marker.stat().st_mtime:
         return False
     return (not dest.exists()) or source.stat().st_mtime > dest.stat().st_mtime
+
+
+def _consider(chosen: CANedgeFile, dest: Path) -> str | None:
+    """Return 'marker', 'current', or None when the file should be converted."""
+    source = chosen.path
+    marker = _error_marker(source)
+    label = session_label(chosen.logger, chosen.session)
+    log = get_logger(__name__)
+    if marker.exists() and source.stat().st_mtime <= marker.stat().st_mtime:
+        log.trace(
+            "convert skip %s %s: error marker is newer (%s)",
+            label,
+            source.name,
+            marker.name,
+        )
+        return "marker"
+    if dest.exists() and source.stat().st_mtime <= dest.stat().st_mtime:
+        log.trace(
+            "convert skip %s %s: %s is already newer",
+            label,
+            source.name,
+            dest.name,
+        )
+        return "current"
+    return None
 
 
 def _error_marker(path: Path) -> Path:
@@ -264,6 +310,8 @@ def _drop_stale_uploads(
     dest: Path,
     mf4_dir: Path,
 ) -> None:
+    log = logging.getLogger(__name__)
+    label = session_label(chosen.logger, chosen.session)
     session_dir = dest.parent
     if not session_dir.is_dir():
         return
@@ -280,6 +328,7 @@ def _drop_stale_uploads(
             continue
         if other.path.stem == chosen.path.stem:
             continue
+        log.debug("convert %s removed %s", label, parquet.name)
         parquet.unlink(missing_ok=True)
         for suffix in (".MF4.error", ".MFC.error"):
             (
@@ -294,23 +343,49 @@ def convert_one(
     *,
     read_mf4: Callable[[Path], pa.Table] | None = None,
 ) -> int:
+    log = logging.getLogger(__name__)
+    label = session_label(chosen.logger, chosen.session)
+    source = chosen.path
     reader = read_mf4 if read_mf4 is not None else read_mf4_file
     try:
-        table = reader(chosen.path)
-    except Exception as exc:  # noqa: BLE001
+        table = reader(source)
+    except Exception as exc:
+        log.error(
+            "convert %s %s -> %s failed: %s",
+            label,
+            source.name,
+            dest,
+            exc,
+            exc_info=exc,
+        )
         write_error_marker(
-            _error_marker(chosen.path),
+            _error_marker(source),
             stage="mf4",
-            subject=chosen.path,
+            subject=source,
             error=exc,
             session=session_label(chosen.logger, chosen.session),
         )
         return 1
+    log.debug(
+        "convert %s read %s (%s rows)",
+        label,
+        source.name,
+        table.num_rows,
+    )
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".parquet.tmp")
     pq.write_table(table, tmp)
     os.replace(tmp, dest)
-    _error_marker(chosen.path).unlink(missing_ok=True)
+    log.debug(
+        "convert %s wrote %s (%s)",
+        label,
+        dest.name,
+        format_mib(dest.stat().st_size),
+    )
+    marker = _error_marker(source)
+    if marker.exists():
+        log.debug("convert %s removed %s", label, marker.name)
+        marker.unlink(missing_ok=True)
     _drop_stale_uploads(chosen=chosen, dest=dest, mf4_dir=mf4_dir)
     return 0
 
@@ -330,22 +405,62 @@ def convert_tree(
             / f"session={chosen.session:08d}"
             / f"{chosen.path.stem}.parquet"
         )
-        if not should_convert(chosen.path, dest):
-            # Stale-upload cleanup runs in convert_one when a split is converted.
-            # Doing it here for every up-to-date file walked the whole hive on
-            # the parent (~16s) before any worker started.
+        if _consider(chosen, dest) is not None:
             continue
         jobs.append((chosen, dest, mf4_dir))
     if jobs:
         # A missing binary must fail the run. convert_one would otherwise
         # write an .error marker beside every source and skip them next time.
         resolve_canedge_mf4()
-    failures = 0
+    log = get_logger(__name__)
+    if jobs:
+        log.notice("converting %s...", count_noun(len(jobs), "MF4 file"))
+    else:
+        log.notice("no files to convert")
+    started = time.perf_counter()
+    groups: dict[tuple[str, int], list[tuple[CANedgeFile, Path, Path]]] = defaultdict(
+        list
+    )
+    for chosen, dest, root in jobs:
+        groups[(chosen.logger, chosen.session)].append((chosen, dest, root))
+    pending = {key: len(group) for key, group in groups.items()}
+    ok_files = {key: 0 for key in groups}
+    ok_bytes = {key: 0 for key in groups}
+    fail_files = {key: 0 for key in groups}
+    future_map = {}
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = [
-            executor.submit(convert_one, chosen, dest, mf4_dir)
-            for chosen, dest, mf4_dir in jobs
-        ]
-        for future in futures:
-            failures += future.result()
-    return failures
+        for key, group in groups.items():
+            for chosen, dest, root in group:
+                future = executor.submit(convert_one, chosen, dest, root)
+                future_map[future] = (key, dest)
+        for future in as_completed(future_map):
+            key, dest = future_map[future]
+            failed = future.result()
+            if failed:
+                fail_files[key] += 1
+            else:
+                ok_files[key] += 1
+                ok_bytes[key] += dest.stat().st_size
+            pending[key] -= 1
+            if pending[key] == 0:
+                message = (
+                    f"{session_label(*key)} "
+                    f"{count_noun(ok_files[key], 'file')} ({format_mib(ok_bytes[key])})"
+                )
+                if fail_files[key]:
+                    message += f", {fail_files[key]} failed"
+                log.info(message)
+    if not jobs:
+        return 0
+    elapsed = time.perf_counter() - started
+    total_ok = sum(ok_files.values())
+    total_bytes = sum(ok_bytes.values())
+    total_fail = sum(fail_files.values())
+    end = (
+        f"{count_noun(total_ok, 'file')} ({format_mib(total_bytes)}) "
+        f"converted in {format_duration(elapsed)}"
+    )
+    if total_fail:
+        end += f", {total_fail} failed"
+    log.notice(end)
+    return total_fail
