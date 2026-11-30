@@ -1,8 +1,18 @@
+from pathlib import Path
+
 from canedge_cyphal.log import count_noun, format_duration, format_mib, session_label
 
 
 def test_session_label_pads_the_session() -> None:
     assert session_label("AABBCCDD", 2) == "AABBCCDD/00000002"
+
+
+def test_hive_label_reads_a_hive_directory(tmp_path: Path) -> None:
+    from canedge_cyphal.log import hive_label
+
+    hive = tmp_path / "logger=AABBCCDD" / "session=00000002"
+    assert hive_label(hive) == "AABBCCDD/00000002"
+    assert hive_label(tmp_path / "frames") == "frames"
 
 
 def test_format_mib_uses_one_decimal() -> None:

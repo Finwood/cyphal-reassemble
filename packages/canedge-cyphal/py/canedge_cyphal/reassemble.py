@@ -20,6 +20,7 @@ from cyphal_reassemble.reassemble import (
 )
 
 from canedge_cyphal.hive import cleanup_partial_transfers
+from canedge_cyphal.log import hive_label
 from canedge_cyphal.markers import write_error_marker
 
 OUTPUT_SCHEMA = pa.schema([pa.field("channel", pa.utf8()), *list(TRANSFER_SCHEMA)])
@@ -315,5 +316,6 @@ def publish_session(
             subject=transfer_dir,
             error=exc,
             stderr=str(getattr(exc, "stderr", "")),
+            session=hive_label(frames_dir),
         )
         raise

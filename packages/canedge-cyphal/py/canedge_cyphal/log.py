@@ -1,8 +1,19 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 
 def session_label(logger: str, session: int) -> str:
     return f"{logger}/{session:08d}"
+
+
+def hive_label(session_dir: Path) -> str:
+    """Label a hive session directory. Other directories use their name."""
+    logger_part = session_dir.parent.name
+    session_part = session_dir.name
+    if "=" not in logger_part or "=" not in session_part:
+        return session_dir.name
+    return f"{logger_part.split('=', 1)[1]}/{session_part.split('=', 1)[1]}"
 
 
 def format_mib(nbytes: int) -> str:

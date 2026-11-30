@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, BinaryIO, NoReturn
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from canedge_cyphal.log import session_label
 from canedge_cyphal.markers import write_error_marker
 
 if TYPE_CHECKING:
@@ -302,6 +303,7 @@ def convert_one(
             stage="mf4",
             subject=chosen.path,
             error=exc,
+            session=session_label(chosen.logger, chosen.session),
         )
         return 1
     dest.parent.mkdir(parents=True, exist_ok=True)
