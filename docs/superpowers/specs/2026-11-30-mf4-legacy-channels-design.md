@@ -92,7 +92,7 @@ requires.
 
 ## Out of scope
 
-- Real clipped MF4 / parquet goldens from `2E1D090E`
+- Committing real clipped MF4 / parquet goldens from `2E1D090E`
 - Repairing the unrelated `3544BCD3` MFC checksum failure
 - Exact historical CANedge record packing
 - LIN / remote groups, convert CLI, marker policy, pandas/`mdf-iter` path
@@ -104,3 +104,9 @@ requires.
 - A hand check: `canedge-mf4` on
   `data/canedge/2E1D090E/00000003/00000001-631098D4.MF4` exits 0 and emits a
   non-empty Arrow IPC stream (manual; not a committed golden).
+- **Acceptance (last step):** after tests pass, re-convert all old (pre-virtual
+  `BusChannel`) MF4/MFC sources under `/var/lasse/canedge/` so their `.error`
+  markers clear and frame parquet appears. Scope is the legacy layout cohort
+  (logger `2E1D090E` sessions through `00000588`, and any other source that
+  fails today with `MF4 virtual channel has the wrong type`); do not treat the
+  unrelated MFC checksum failure as part of this gate.
